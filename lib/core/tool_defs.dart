@@ -77,12 +77,6 @@ const List<ToolDef> kWebTools = [
     iconAsset: 'assets/widgets/skillscalculator.png',
     url: 'https://2004.losthq.rs/?p=calculators',
   ),
-  ToolDef(
-    id: 'lcl',
-    label: 'Lost City Labs',
-    iconAsset: 'assets/widgets/lcl.png',
-    url: 'https://www.lostcitylabs.com',
-  ),
 ];
 
 /// Default zoom per tool id (others default to 1.0).

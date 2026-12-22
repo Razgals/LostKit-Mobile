@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -7,6 +9,7 @@ import 'package:gal/gal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:vibration/vibration.dart';
+import '../core/era.dart';
 import '../core/feature_registry.dart';
 import '../core/tool_defs.dart';
 import '../features/world_switcher/world_switcher_feature.dart';
@@ -28,9 +31,22 @@ class _GameScreenState extends State<GameScreen> {
 
   // ── Game WebView ───────────────────────────────────────────────────────────
   InAppWebViewController? _webViewController;
-  String _currentUrl        = 'https://2004.lostcity.rs/client?world=2&detail=high&method=0';
-  String _currentWorldLabel = 'W2 HD';
+  String _currentUrl        = SavedWorld.defaultFor(kDefaultEra).url;
+  String _currentWorldLabel = SavedWorld.defaultFor(kDefaultEra).label;
   bool   _pageLoading       = true;
+
+  // The game WebView is only created once saved prefs are read, so it opens
+  // straight on the right server and world instead of W2 first.
+  bool   _prefsLoaded       = false;
+
+  // ── 2004 / 2005 ───────────────────────────────────────────────────────────
+  // Each server remembers its own last world, so switching back is one tap
+  // (World Switcher -> "Resume").
+  final Map<Era, SavedWorld> _lastWorlds = {};
+  StartupEra _startupEra = StartupEra.last;
+
+  Era        get _currentEra   => Era.ofUrl(_currentUrl) ?? kDefaultEra;
+  SavedWorld get _currentWorld => SavedWorld(_currentUrl, _currentWorldLabel);
   bool   _screenshotFlash   = false;
   int    _loadGen           = 0;
 
@@ -61,7 +77,8 @@ class _GameScreenState extends State<GameScreen> {
   // ── Ping ──────────────────────────────────────────────────────────────────
   int?   _pingMs;
   Timer? _pingTimer;
-  static const String _pingHost = 'https://2004.lostcity.rs/';
+  // Follows the server being played.
+  String get _pingHost => '${_currentEra.origin}/';
 
   // ── AFK Timer ─────────────────────────────────────────────────────────────
   AfkTimerSettings _afkSettings = const AfkTimerSettings();
@@ -107,6 +124,54 @@ class _GameScreenState extends State<GameScreen> {
 
       window._lkReady = true;
     })();
+  ''';
+
+  // ── Screenshot JS ────────────────────────────────────────────────────────
+  // The WebView's own capture comes out black on 2005: its game page draws on
+  // an opaque canvas (alpha: false), which Android composites on the GPU where
+  // the capture can't see it. So ask the game itself for its pixels, as the
+  // site's own screenshot button does (canvas.toDataURL).
+  //
+  // The game runs in a cross-origin iframe, so the app can't read its canvas
+  // from the page. This listener is injected into that iframe and hands the
+  // canvas to its parent page when asked.
+  static const String _shotListenerJS = r'''
+    (function() {
+      if (window.top === window || window._lkShotListener) return;
+      window._lkShotListener = true;
+      window.addEventListener('message', function(e) {
+        var d = e.data;
+        if (!d || !d.lkShotReq || e.source !== window.parent) return;
+        var png = null;
+        try {
+          var c = document.querySelector('canvas#canvas') || document.querySelector('canvas');
+          if (c && c.toDataURL) png = c.toDataURL('image/png');
+        } catch (_) {}
+        e.source.postMessage({ lkShotId: d.lkShotReq, png: png }, '*');
+      });
+    })();
+  ''';
+
+  // Runs in the page: asks the game iframe for a PNG; null if it doesn't answer.
+  static const String _requestShotJS = r'''
+    var f = document.querySelector('iframe.gameframe');
+    if (!f || !f.contentWindow) return null;
+    var id = 'lk' + Date.now();
+    return await new Promise(function(resolve) {
+      function onMsg(e) {
+        var d = e.data;
+        if (!d || d.lkShotId !== id) return;
+        clearTimeout(timer);
+        window.removeEventListener('message', onMsg);
+        resolve(d.png || null);
+      }
+      var timer = setTimeout(function() {
+        window.removeEventListener('message', onMsg);
+        resolve(null);
+      }, 2000);
+      window.addEventListener('message', onMsg);
+      f.contentWindow.postMessage({ lkShotReq: id }, '*');
+    });
   ''';
 
   static String _zoomJS(double zoom) =>
@@ -235,8 +300,36 @@ class _GameScreenState extends State<GameScreen> {
 
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
+    // Last world played overall (key kept from before 2005 support).
     final url   = prefs.getString('last_world_url');
     final label = prefs.getString('last_world_label');
+
+    // Last world per server. Installs from before 2005 support only have the
+    // overall one: file it under the server it belongs to.
+    final lastWorlds = <Era, SavedWorld>{};
+    for (final era in Era.values) {
+      final u = prefs.getString('last_world_url_${era.id}');
+      final l = prefs.getString('last_world_label_${era.id}');
+      if (u != null && l != null && Era.ofUrl(u) == era) lastWorlds[era] = SavedWorld(u, l);
+    }
+    final lastEra = Era.ofUrl(url);
+    if (url != null && label != null && lastEra != null) {
+      lastWorlds.putIfAbsent(lastEra, () => SavedWorld(url, label));
+    }
+
+    final startup = StartupEra.fromId(prefs.getString('startup_era'));
+    final Era openEra = switch (startup) {
+      StartupEra.y2005 => Era.y2005,
+      StartupEra.y2004 => Era.y2004,
+      StartupEra.last  => lastEra ?? kDefaultEra,
+    };
+    final open = lastWorlds[openEra] ?? SavedWorld.defaultFor(openEra);
+
+    // Someone who played 2004 before this update keeps opening on 2004, so
+    // tell them once that 2005 is there.
+    final show2005Hint = openEra == Era.y2004 &&
+        !lastWorlds.containsKey(Era.y2005) &&
+        !(prefs.getBool('seen_2005_hint') ?? false);
 
     final afkThreshold  = prefs.getInt('afk_threshold')  ?? 10;
     final afkSound      = prefs.getBool('afk_sound')      ?? true;
@@ -246,10 +339,13 @@ class _GameScreenState extends State<GameScreen> {
 
     if (mounted) {
       setState(() {
-        if (url != null && label != null) {
-          _currentUrl        = url;
-          _currentWorldLabel = label;
-        }
+        _lastWorlds
+          ..clear()
+          ..addAll(lastWorlds);
+        _startupEra        = startup;
+        _currentUrl        = open.url;
+        _currentWorldLabel = open.label;
+        _prefsLoaded       = true;
         // Visible tools (only keep ids that still exist in the master list)
         if (savedVisible != null) {
           final valid = kWebTools.map((t) => t.id).toSet();
@@ -271,13 +367,52 @@ class _GameScreenState extends State<GameScreen> {
         _activeTab = _activeTab.clamp(0, _visibleTools.length);
       });
       _registerFeatures();
+      _measurePing();
+      if (show2005Hint) {
+        await prefs.setBool('seen_2005_hint', true);
+        _show2005Hint();
+      }
     }
+  }
+
+  void _show2005Hint() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text(
+          '2005 worlds are here! Open the menu > World Switcher > 2005.',
+          style: TextStyle(fontFamily: 'RuneScape', fontSize: 12, color: Color(0xFFE0D5A0)),
+        ),
+        action: SnackBarAction(
+          label: 'SHOW',
+          textColor: const Color(0xFFC8A450),
+          onPressed: _openPanel,
+        ),
+        backgroundColor: const Color(0xFF1A1A1A),
+        duration: const Duration(seconds: 8),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.only(bottom: 20, left: 80, right: 80),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+      ),
+    );
   }
 
   Future<void> _saveLastWorld(String url, String label) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('last_world_url',   url);
     await prefs.setString('last_world_label', label);
+    final era = Era.ofUrl(url);
+    if (era != null) {
+      await prefs.setString('last_world_url_${era.id}',   url);
+      await prefs.setString('last_world_label_${era.id}', label);
+    }
+  }
+
+  Future<void> _onStartupEraChanged(StartupEra value) async {
+    setState(() => _startupEra = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('startup_era', value.id);
+    _registerFeatures();
   }
 
   Future<void> _saveAfkSettings(AfkTimerSettings s) async {
@@ -292,8 +427,12 @@ class _GameScreenState extends State<GameScreen> {
   void _registerFeatures() {
     FeatureRegistry.features.clear();
     FeatureRegistry.registerAll([
-      WorldSwitcherFeature(onWorldSelected: _onWorldSelected),
-      HiscoresFeature(),
+      WorldSwitcherFeature(
+        onWorldSelected: _onWorldSelected,
+        current        : _currentWorld,
+        lastWorlds     : Map.of(_lastWorlds),
+      ),
+      HiscoresFeature(era: _currentEra),
       ZoomFeature(
         currentZoom   : _zoomFor(_activeToolId),
         onZoomChanged : _onZoomChanged,
@@ -303,20 +442,32 @@ class _GameScreenState extends State<GameScreen> {
         onSettingsChanged: _onAfkSettingsChanged,
       ),
       SettingsFeature(
-        visibleIds: _visibleToolIds,
-        onChanged : _onToolsChanged,
+        visibleIds         : _visibleToolIds,
+        onChanged          : _onToolsChanged,
+        startupEra         : _startupEra,
+        onStartupEraChanged: _onStartupEraChanged,
       ),
     ]);
   }
 
   void _onWorldSelected(String url, String label) {
+    final eraChanged = Era.ofUrl(url) != _currentEra;
     _saveLastWorld(url, label);
     setState(() {
       _currentUrl        = url;
       _currentWorldLabel = label;
       _pageLoading       = true;
+      final era = Era.ofUrl(url);
+      if (era != null) _lastWorlds[era] = SavedWorld(url, label);
+      // Picking a world should land you in the game, even from a tool tab.
+      _activeTab         = 0;
     });
     _webViewController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+    _registerFeatures();
+    if (eraChanged) {
+      _pingMs = null;
+      _measurePing();
+    }
   }
 
   void _onZoomChanged(double zoom) async {
@@ -511,7 +662,12 @@ class _GameScreenState extends State<GameScreen> {
       await Future.delayed(const Duration(milliseconds: 120));
       setState(() => _screenshotFlash = false);
 
-      final Uint8List? screenshot = await _webViewController?.takeScreenshot();
+      final ctrl = _webViewController;
+      if (ctrl == null) return;
+      // The game canvas first (works on both servers, full resolution);
+      // the WebView capture only if the game frame doesn't answer.
+      Uint8List? screenshot = await _captureGameCanvas(ctrl);
+      screenshot ??= await ctrl.takeScreenshot();
       if (screenshot == null || !mounted) return;
 
       final timestamp = DateTime.now().millisecondsSinceEpoch;
@@ -545,6 +701,20 @@ class _GameScreenState extends State<GameScreen> {
           ),
         );
       }
+    }
+  }
+
+  Future<Uint8List?> _captureGameCanvas(InAppWebViewController ctrl) async {
+    try {
+      final res = await ctrl.callAsyncJavaScript(functionBody: _requestShotJS);
+      final value = res?.value;
+      if (res?.error != null || value is! String) return null;
+      const prefix = 'data:image/png;base64,';
+      if (!value.startsWith(prefix)) return null;
+      return base64Decode(value.substring(prefix.length));
+    } catch (e) {
+      debugPrint('Canvas screenshot failed: $e');
+      return null;
     }
   }
 
@@ -600,8 +770,16 @@ class _GameScreenState extends State<GameScreen> {
               Listener(
                 behavior: HitTestBehavior.translucent,
                 onPointerDown: (_) => _onGameTouch(),
-                child: InAppWebView(
+                child: !_prefsLoaded ? const ColoredBox(color: Colors.black) : InAppWebView(
                   initialUrlRequest: URLRequest(url: WebUri(_currentUrl)),
+                  initialUserScripts: UnmodifiableListView([
+                    UserScript(
+                      source            : _shotListenerJS,
+                      injectionTime     : UserScriptInjectionTime.AT_DOCUMENT_START,
+                      forMainFrameOnly  : false,
+                      allowedOriginRules: {'https://*.lostcity.rs'},
+                    ),
+                  ]),
                   initialSettings: InAppWebViewSettings(
                     javaScriptEnabled               : true,
                     mediaPlaybackRequiresUserGesture: false,
@@ -638,7 +816,9 @@ class _GameScreenState extends State<GameScreen> {
 
           // ── Game loading overlay (tab 0 only) ─────────────────────
           if (_pageLoading && _activeTab == 0)
-            _GameLoadingOverlay(worldLabel: _currentWorldLabel),
+            _GameLoadingOverlay(
+              worldLabel: _prefsLoaded ? '$_currentWorldLabel \u00B7 ${_currentEra.id}' : '',
+            ),
 
           // ── Screenshot flash overlay ───────────────────────────────
           if (_screenshotFlash)
@@ -748,6 +928,7 @@ class _GameScreenState extends State<GameScreen> {
 
                                   _TabChip(
                                     label : _currentWorldLabel,
+                                    era   : _currentEra,
                                     icon  : Icons.sports_esports,
                                     active: _activeTab == 0,
                                     onTap : () => _switchTab(0),
@@ -1014,6 +1195,7 @@ class _AfkBadge extends StatelessWidget {
 
 class _TabChip extends StatelessWidget {
   final String    label;
+  final Era?      era;
   final IconData  icon;
   final bool      active;
   final bool      loading;
@@ -1024,6 +1206,7 @@ class _TabChip extends StatelessWidget {
     required this.icon,
     required this.active,
     required this.onTap,
+    this.era,
     this.loading = false,
   });
 
@@ -1070,6 +1253,26 @@ class _TabChip extends StatelessWidget {
                 ),
               ),
             ),
+            // Which server this is, at a glance: "05" or "04".
+            if (era != null) ...[
+              const SizedBox(width: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                decoration: BoxDecoration(
+                  color: era!.color.withOpacity(active ? 0.25 : 0.12),
+                  border: Border.all(color: era!.color.withOpacity(active ? 0.9 : 0.4)),
+                ),
+                child: Text(
+                  era!.short,
+                  style: TextStyle(
+                    fontFamily: 'RuneScape',
+                    fontSize  : 9,
+                    fontWeight: FontWeight.bold,
+                    color     : era!.color.withOpacity(active ? 1.0 : 0.6),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
