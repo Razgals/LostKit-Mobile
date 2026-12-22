@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 
 class World {
   final int id;
-  final int count;
+  final int count; // -1 = unknown (2005 list could not be read)
   final bool p2p;
+  final String location;
   final String hd;
   final String ld;
   int? latency; // ms, null = measuring
@@ -14,6 +15,7 @@ class World {
     required this.p2p,
     required this.hd,
     required this.ld,
+    this.location = '',
     this.latency,
   });
 
@@ -28,8 +30,11 @@ class World {
       p2p: json['p2p'] == true || json['p2p'] == 1 || json['p2p'] == '1',
       hd: json['hd'] ?? '',
       ld: json['ld'] ?? '',
+      location: json['location']?.toString() ?? '',
     );
   }
+
+  String get countLabel => count < 0 ? '-' : '$count';
 
   String get latencyLabel {
     if (latency == null) return 'measuring...';

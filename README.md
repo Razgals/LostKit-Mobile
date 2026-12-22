@@ -1,6 +1,6 @@
 # LostKit Mobile
 
-Android client for [2004.lostcity.rs](https://2004.lostcity.rs) - the Greatest Runescape preservation server in history.
+Android client for [Lost City](https://lostcity.rs) - play both the [2004](https://2004.lostcity.rs) and [2005](https://2005.lostcity.rs) servers - the Greatest Runescape preservation servers in history.
 
 Runs the game in a WebView with a few quality-of-life features built on top.
 
@@ -9,8 +9,10 @@ Runs the game in a WebView with a few quality-of-life features built on top.
 ## Features
 
 - Fullscreen WebView with zoom control
-- World switcher
-- Hiscores lookup
+- World switcher with a 2005 / 2004 toggle - one tap "Resume" back to your last world on the other server
+- Game tab shows which server you are on (05 / 04 badge)
+- Hiscores lookup for 2005 and 2004
+- Settings > Game: open on 2005, 2004 or the server you played last (default: last played)
 - AFK timer with sound and vibration alert
 - Screenshot to gallery
 - Swipe from the left edge to open the menu

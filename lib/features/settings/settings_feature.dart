@@ -1,15 +1,24 @@
 import 'package:flutter/material.dart';
+import '../../core/era.dart';
 import '../../core/feature_registry.dart';
 import '../../core/tool_defs.dart';
 
 typedef OnToolsChanged = void Function(Set<String> visibleIds);
+typedef OnStartupEraChanged = void Function(StartupEra value);
 
-/// Settings panel — lets the user show/hide tool tabs (like LostKit-Electron).
+/// Settings panel - startup server, and show/hide tool tabs (like LostKit-Electron).
 class SettingsFeature extends AppFeature {
   final Set<String> visibleIds;
   final OnToolsChanged onChanged;
+  final StartupEra startupEra;
+  final OnStartupEraChanged onStartupEraChanged;
 
-  SettingsFeature({required this.visibleIds, required this.onChanged});
+  SettingsFeature({
+    required this.visibleIds,
+    required this.onChanged,
+    required this.startupEra,
+    required this.onStartupEraChanged,
+  });
 
   @override
   String get title => 'Settings';
@@ -18,18 +27,27 @@ class SettingsFeature extends AppFeature {
 
   @override
   Widget buildPanel(BuildContext context, VoidCallback onClose) {
-    return SettingsPanel(visibleIds: visibleIds, onChanged: onChanged);
+    return SettingsPanel(
+      visibleIds: visibleIds,
+      onChanged: onChanged,
+      startupEra: startupEra,
+      onStartupEraChanged: onStartupEraChanged,
+    );
   }
 }
 
 class SettingsPanel extends StatefulWidget {
   final Set<String> visibleIds;
   final OnToolsChanged onChanged;
+  final StartupEra startupEra;
+  final OnStartupEraChanged onStartupEraChanged;
 
   const SettingsPanel({
     super.key,
     required this.visibleIds,
     required this.onChanged,
+    required this.startupEra,
+    required this.onStartupEraChanged,
   });
 
   @override
@@ -38,11 +56,19 @@ class SettingsPanel extends StatefulWidget {
 
 class _SettingsPanelState extends State<SettingsPanel> {
   late Set<String> _visible;
+  late StartupEra _startup;
 
   @override
   void initState() {
     super.initState();
     _visible = {...widget.visibleIds};
+    _startup = widget.startupEra;
+  }
+
+  void _setStartup(StartupEra value) {
+    if (value == _startup) return;
+    setState(() => _startup = value);
+    widget.onStartupEraChanged(value);
   }
 
   void _toggle(String id) {
@@ -61,6 +87,73 @@ class _SettingsPanelState extends State<SettingsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(10, 10, 10, 4),
+          child: Text(
+            'GAME',
+            style: TextStyle(
+              fontFamily: 'RuneScape',
+              color: Color(0xFFC8A450),
+              fontSize: 11,
+              letterSpacing: 2,
+            ),
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(10, 0, 10, 6),
+          child: Text(
+            'Server to open when the app starts.',
+            style: TextStyle(
+              fontFamily: 'RuneScape',
+              color: Color(0xFF666666),
+              fontSize: 10,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+          child: Row(
+            children: [
+              for (final opt in StartupEra.values) ...[
+                if (opt != StartupEra.values.first) const SizedBox(width: 4),
+                Expanded(
+                  flex: opt == StartupEra.last ? 3 : 2,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _setStartup(opt),
+                    child: Container(
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: _startup == opt
+                            ? const Color(0xFFCC0000)
+                            : const Color(0xFF2A2A2A),
+                        border: Border.all(
+                            color: _startup == opt
+                                ? const Color(0xFFCC0000)
+                                : const Color(0xFF444444)),
+                      ),
+                      child: Text(
+                        opt.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'RuneScape',
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: _startup == opt
+                              ? Colors.white
+                              : const Color(0xFF999999),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const Divider(color: Color(0xFF222222), height: 1),
         const Padding(
           padding: EdgeInsets.fromLTRB(10, 10, 10, 4),
           child: Text(

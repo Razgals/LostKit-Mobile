@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import '../../core/era.dart';
 import '../../core/feature_registry.dart';
 
 const List<int> _xpTable = [
@@ -74,6 +75,10 @@ const _skillMap = {
 const _skillOrder = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21];
 
 class HiscoresFeature extends AppFeature {
+  /// The server the game tab is on; the panel starts there.
+  final Era era;
+  HiscoresFeature({this.era = kDefaultEra});
+
   @override
   String get title => 'Hiscores';
   @override
@@ -82,11 +87,12 @@ class HiscoresFeature extends AppFeature {
   String? get iconAsset => 'assets/hiscores.png';
   @override
   Widget buildPanel(BuildContext context, VoidCallback onClose) =>
-      const HiscoresPanel();
+      HiscoresPanel(era: era);
 }
 
 class HiscoresPanel extends StatefulWidget {
-  const HiscoresPanel({super.key});
+  final Era era;
+  const HiscoresPanel({super.key, this.era = kDefaultEra});
   @override
   State<HiscoresPanel> createState() => _HiscoresPanelState();
 }
@@ -97,31 +103,46 @@ class _HiscoresPanelState extends State<HiscoresPanel> {
   bool _loading = false;
   bool _error = false;
   bool _searched = false;
+  bool _notFound = false;
+  late Era _era = widget.era;
+  int _gen = 0;
+
+  void _selectEra(Era era) {
+    if (era == _era) return;
+    setState(() => _era = era);
+    // Same name, other server: look it up again so the switch is one tap.
+    if (_searched && _controller.text.trim().isNotEmpty) _lookup();
+  }
 
   Future<void> _lookup() async {
     final name = _controller.text.trim();
     if (name.isEmpty) return;
+    final gen = ++_gen;
     setState(() {
       _loading = true;
       _error = false;
+      _notFound = false;
       _searched = true;
       _stats = [];
     });
     try {
       final response = await http
-          .get(Uri.parse(
-              'https://2004.lostcity.rs/api/hiscores/player/${Uri.encodeComponent(name)}'))
+          .get(Uri.parse('${_era.hiscoresUrl}${Uri.encodeComponent(name)}'))
           .timeout(const Duration(seconds: 8));
+      if (gen != _gen || !mounted) return;
       if (response.statusCode == 200) {
         final List<dynamic> data = jsonDecode(response.body);
         setState(() {
           _stats = data.cast<Map<String, dynamic>>();
+          // The API answers an unknown name with an empty list.
+          _notFound = _stats.isEmpty;
           _loading = false;
         });
       } else {
         throw Exception();
       }
     } catch (_) {
+      if (gen != _gen || !mounted) return;
       setState(() {
         _loading = false;
         _error = true;
@@ -140,7 +161,45 @@ class _HiscoresPanelState extends State<HiscoresPanel> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+          child: Row(
+            children: [
+              for (final era in const [Era.y2005, Era.y2004]) ...[
+                if (era != Era.y2005) const SizedBox(width: 4),
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _selectEra(era),
+                    child: Container(
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: _era == era
+                            ? const Color(0xFFCC0000)
+                            : const Color(0xFF2A2A2A),
+                        border: Border.all(
+                            color: _era == era
+                                ? const Color(0xFFCC0000)
+                                : const Color(0xFF444444)),
+                      ),
+                      child: Text(era.id,
+                          style: TextStyle(
+                            fontFamily: 'RuneScape',
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: _era == era
+                                ? Colors.white
+                                : const Color(0xFF999999),
+                          )),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
           child: Row(
             children: [
               Expanded(
@@ -192,7 +251,7 @@ class _HiscoresPanelState extends State<HiscoresPanel> {
           ),
         ),
 
-        if (_searched && !_loading && !_error && _stats.isNotEmpty)
+        if (_searched && !_loading && !_error && !_notFound)
           Container(
             color: const Color(0xFF0A0A0A),
             padding: const EdgeInsets.fromLTRB(6, 3, 6, 3),
@@ -226,11 +285,14 @@ class _HiscoresPanelState extends State<HiscoresPanel> {
                   ? const Center(
                       child: CircularProgressIndicator(
                           color: Color(0xFFCC0000)))
-                  : _error
-                      ? const Center(
+                  : _error || _notFound
+                      ? Center(
                           child: Text(
-                            'Player not found',
-                            style: TextStyle(
+                            _notFound
+                                ? 'No ${_era.id} hiscores for that name'
+                                : 'Could not reach ${_era.id} hiscores',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
                                 color: Color(0xFFFF4444),
                                 fontSize: 12,
                                 fontFamily: 'RuneScape'),
